@@ -282,8 +282,8 @@ download_latest_asset() { # owner repo kind
 # ================= STATE =================
 
 build_patches_marker() { # patchesTag
-  # Marker theo app + patches version. Marker YouTube cũ không có app nên
-  # lần chạy đầu sẽ tạo release mới theo scheme <app>-<patches-version>.
+  # Tag release dùng chung theo morphe-patches version, nên marker phải kèm
+  # tên app để phân biệt release của các app khác nhau cùng patches version.
   printf '<!-- patches-version: %s app: %s -->' "$1" "${ARTIFACT_PREFIX:-youtube}"
 }
 
@@ -873,7 +873,9 @@ upload_apk_release() { # version apkPath patchesTag patchesBody
   [ -n "$REPO" ] || die "Missing GITHUB_REPOSITORY"
   [ -n "$patches_tag" ] || die "Missing morphe-patches version"
 
-  tag="${ARTIFACT_PREFIX:-youtube}-$patches_tag"
+  # Tag release chính là version của morphe-patches (vd: v2.4.0), không phải
+  # version app và không có prefix app.
+  tag="$patches_tag"
   body="$(build_release_body "$patches_tag" "$patches_body" "$version")"
 
   get_or_create_release "$tag" "$body"
@@ -915,7 +917,7 @@ main() {
   log "📦 PATCHES: $patches"
   log "🏷️ Patches version: ${patches_tag:-unknown}"
   [ -n "$patches_tag" ] || die "Không lấy được version morphe-patches"
-  log "🏷️ Release tag: ${ARTIFACT_PREFIX:-youtube}-$patches_tag"
+  log "🏷️ Release tag: $patches_tag"
 
   # 2b. Bỏ qua nếu version patches này đã release
   if is_patches_version_already_released "$patches_tag"; then

@@ -14,7 +14,7 @@ Viết bằng **bash thuần** (không cần Node.js/Playwright). Chỉ cần `c
    - Nếu release chỉ có **BUNDLE** (split APK) thì tải bundle và merge thành 1 APK bằng **APKEditor**.
    - File tải về được nhận diện bằng **nội dung** (ZIP có `AndroidManifest.xml` = APK, có `base.apk`/`toc.pb` = bundle), không chỉ dựa vào phần mở rộng.
 5. Patch APK bằng Morphe CLI.
-6. Upload APK đã patch + MicroG lên GitHub Release với tag `<app>-<patches-version>`.
+6. Upload APK đã patch + MicroG lên GitHub Release với tag đúng bằng version của `morphe-patches`.
 
 ## Chạy local
 
@@ -100,23 +100,21 @@ downloads/messenger-589.0.0.118.98-universal.apk
 
 ## Release
 
-Tag release được đặt theo **version của `morphe-patches`**, không phải version YouTube:
+Tag release **chính xác là version của `morphe-patches`**, không có prefix app và không phải version YouTube:
 
 ```
-<app>-<patches-version>
+<patches-version>
 ```
 
 Ví dụ:
 
 ```
-youtube-v2.4.0
-youtube-music-v2.4.0
-messenger-v2.4.0
+v2.4.0
 ```
 
 Nếu patches version không đổi, lần chạy sau sẽ **bỏ qua**. Khi patches version mới, một release mới sẽ được tạo; APK bên trong vẫn giữ tên theo version app, ví dụ `youtube-21.47.483-morphe.apk`.
 
-Phần mô tả release hiển thị cả patches version và app version để dễ đối chiếu.
+Phần mô tả release hiển thị cả patches version và app version để dễ đối chiếu. Nếu nhiều app cùng dùng chung một patches version, mỗi app vẫn được theo dõi riêng qua marker trong phần mô tả release.
 
 ## GitHub Actions
 
