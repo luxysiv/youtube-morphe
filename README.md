@@ -130,6 +130,8 @@ java -jar APKEditor.jar m -i bundle.apkm -o output.apk
 
 Nếu file tải về đã là APK đơn thì bỏ qua bước merge.
 
+HTML của APKMirror được đọc trực tiếp vào bộ nhớ và pipe vào parser, không ghi ra file tạm.
+
 ## Cache APK gốc
 
 APK chưa patch được lưu cache trong thư mục `downloads/` theo tên:

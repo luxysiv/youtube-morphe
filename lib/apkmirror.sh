@@ -134,13 +134,14 @@ prune_apk_cache() { # keepPath
   done
 }
 
-fetch_html() { # url outfile [referer]
-  local url="$1" out="$2" ref="${3:-}"
+# Tải HTML và in ra stdout (không ghi file rác).
+fetch_html() { # url [referer]
+  local url="$1" ref="${2:-}"
   if [ -n "$ref" ]; then
-    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -A "$UA" -e "$ref" -o "$out" "$url" ||
+    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -A "$UA" -e "$ref" "$url" ||
       return 1
   else
-    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -A "$UA" -o "$out" "$url" ||
+    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -A "$UA" "$url" ||
       return 1
   fi
 }
@@ -155,7 +156,7 @@ apkmirror_url() { # href
 
 # Liệt kê variant trong trang release APKMirror.
 # Output mỗi dòng: kind <TAB> arch <TAB> dpi <TAB> href
-parse_apkmirror_variants() { # htmlfile
+parse_apkmirror_variants() { # [htmlfile|-]
   awk -v RS='<div class="table-row headerFont">' '
     function cell_value(s,    p) {
       # Bỏ phần attribute còn sót lại của thẻ <div class="table-cell ...">
@@ -191,7 +192,7 @@ parse_apkmirror_variants() { # htmlfile
       dpi = cell_value(cells[5])
 
       printf "%s\t%s\t%s\t%s\n", kind, arch, dpi, href
-    }' "$1"
+    }' "${1:--}"
 }
 
 variant_rank() { # kind arch dpi
@@ -217,8 +218,8 @@ variant_rank() { # kind arch dpi
 
 # Chọn variant tốt nhất: ưu tiên APK universal/nodpi, sau đó bundle universal.
 # Nếu release chỉ có bundle thì vẫn tải bundle và merge bằng APKEditor.
-select_apkmirror_variant() { # htmlfile
-  local file="$1" lines kind arch dpi href rank
+select_apkmirror_variant() { # [htmlfile|-]
+  local file="${1:--}" lines kind arch dpi href rank
   local best_rank="" best_kind="" best_arch="" best_dpi="" best_href=""
 
   lines="$(parse_apkmirror_variants "$file")"
@@ -251,7 +252,7 @@ select_apkmirror_variant() { # htmlfile
 }
 
 # Lấy href của nút download trên trang variant.
-parse_download_button() { # htmlfile
+parse_download_button() { # [htmlfile|-]
   awk '
     {
       if (index($0, "downloadButton") == 0) next
@@ -262,11 +263,11 @@ parse_download_button() { # htmlfile
         print h
         exit
       }
-    }' "$1"
+    }' "${1:--}"
 }
 
 # Lấy href của link tải cuối cùng (#download-link) trên trang download.
-parse_download_link() { # htmlfile
+parse_download_link() { # [htmlfile|-]
   awk '
     {
       if (index($0, "id=\"download-link\"") == 0) next
@@ -277,7 +278,7 @@ parse_download_link() { # htmlfile
         print h
         exit
       }
-    }' "$1"
+    }' "${1:--}"
 }
 
 # Merge bundle (split APK) thành 1 APK bằng APKEditor.
@@ -336,27 +337,26 @@ download_apk() { # version -> in ra path
 
   log "🌐 LIST: $list_url"
 
-  rel_html="$TMP_DIR/apkmirror-list.html"
-  fetch_html "$list_url" "$rel_html" || die "Không tải được trang APKMirror: $list_url"
+  # Giữ HTML trong biến và pipe vào parser, không ghi file tạm.
+  rel_html="$(fetch_html "$list_url")" || die "Không tải được trang APKMirror: $list_url"
 
-  select_apkmirror_variant "$rel_html" ||
+  select_apkmirror_variant <<<"$rel_html" ||
     die "Không tìm thấy variant APK/BUNDLE cho version $version"
 
   variant_url="$(apkmirror_url "$VARIANT_HREF")"
   log "➡️ VARIANT: $variant_url"
   log "🎯 SELECTED: $VARIANT_KIND | ${VARIANT_ARCH:-?} | ${VARIANT_DPI:-?}"
 
-  var_html="$TMP_DIR/apkmirror-variant.html"
-  fetch_html "$variant_url" "$var_html" || die "Không tải được trang variant: $variant_url"
+  var_html="$(fetch_html "$variant_url")" || die "Không tải được trang variant: $variant_url"
 
-  button="$(parse_download_button "$var_html")"
+  button="$(parse_download_button <<<"$var_html")"
   [ -n "$button" ] || die "Không tìm thấy nút download"
 
   dl_page="$(apkmirror_url "$button")"
-  dl_html="$TMP_DIR/apkmirror-download.html"
-  fetch_html "$dl_page" "$dl_html" "$variant_url" || die "Không tải được trang download: $dl_page"
+  dl_html="$(fetch_html "$dl_page" "$variant_url")" ||
+    die "Không tải được trang download: $dl_page"
 
-  dl_link="$(parse_download_link "$dl_html")"
+  dl_link="$(parse_download_link <<<"$dl_html")"
   [ -n "$dl_link" ] || die "Không tìm thấy link tải APK/BUNDLE"
 
   cache_path="$(get_apk_cache_path "$version")"
