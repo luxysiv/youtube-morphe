@@ -8,3 +8,8 @@ downloads/
 *.mpp
 *.part
 *.log
+
+# Signing keystore / secrets (never commit these)
+signing/
+*.jks
+*.keystore

@@ -75,11 +75,14 @@ main() {
   cp -f "$PATCHED_APK" "$final_path"
   log "📝 FINAL: $final_path"
 
-  # 7. Upload release
+  # 7. Ký APK (bỏ qua nếu chưa cấu hình keystore)
+  sign_apk "$final_path"
+
+  # 8. Upload release
   log "🚀 UPLOAD RELEASE..."
   upload_apk_release "$selected" "$final_path" "$patches_tag" "$patches_body"
 
-  # 8. Done
+  # 9. Done
   log ""
   log "🎉 DONE"
   log "──────────────"

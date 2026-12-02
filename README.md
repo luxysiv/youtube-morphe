@@ -2,7 +2,7 @@
 
 Tự động tải + patch YouTube APK bằng APKMirror và Morphe CLI. Mặc định là YouTube, nhưng script có thể cấu hình để tải/patch app khác như YouTube Music, Messenger...
 
-Viết bằng **bash thuần** (không cần Node.js/Playwright). Chỉ cần `curl`, `java` 21+, `sed`, `awk`, `grep`, `unzip` (hoặc `jar`).
+Viết bằng **bash thuần** (không cần Node.js/Playwright). Chỉ cần `curl`, `java` 21+, `sed`, `awk`, `grep`, `unzip` (hoặc `jar`). Nếu ký APK, cần thêm `apksigner` (khuyến nghị) hoặc `jarsigner`.
 
 ## Cấu trúc file
 
@@ -10,6 +10,7 @@ Viết bằng **bash thuần** (không cần Node.js/Playwright). Chỉ cần `c
 patch.sh                 # entrypoint
 config/
   aliases.conf           # alias app (vd. ytmusic -> youtube-music)
+  signing.conf           # cấu hình ký APK
   apps/
     youtube.conf         # profile từng app
     youtube-music.conf
@@ -22,6 +23,7 @@ lib/
   versions.sh            # parse/chọn version
   apkmirror.sh           # APKMirror + cache + merge bundle
   morphe.sh              # gọi Morphe CLI
+  signing.sh             # ký APK bằng keystore
   release.sh             # tạo release + upload
   main.sh                # luồng chính
 ```
@@ -38,7 +40,8 @@ Muốn thêm app mà không sửa code, chỉ cần thêm một file trong `conf
    - Nếu release chỉ có **BUNDLE** (split APK) thì tải bundle và merge thành 1 APK bằng **APKEditor**.
    - File tải về được nhận diện bằng **nội dung** (ZIP có `AndroidManifest.xml` = APK, có `base.apk`/`toc.pb` = bundle), không chỉ dựa vào phần mở rộng.
 5. Patch APK bằng Morphe CLI.
-6. Upload APK đã patch + MicroG lên GitHub Release với tag đúng bằng version của `morphe-patches`.
+6. Ký APK bằng keystore (nếu đã cấu hình; mặc định bỏ qua).
+7. Upload APK đã patch + MicroG lên GitHub Release với tag đúng bằng version của `morphe-patches`.
 
 ## Chạy local
 
@@ -154,6 +157,56 @@ downloads/messenger-589.0.0.118.98-universal.apk
 - Bundle thô được dùng tạm để merge rồi xoá; cache chỉ giữ APK cuối cùng.
 - File tải dở được ghi ra `*.part` rồi mới đổi tên, nên cache không bao giờ chứa APK hỏng/thiếu. APK nhỏ hơn 1 MB bị coi là lỗi và sẽ được tải lại.
 - Trên GitHub Actions, thư mục `downloads/` được giữ lại giữa các lần chạy bằng `actions/cache`.
+
+## Ký APK
+
+Mặc định script **không ký** (`SIGN_APK=auto` và chưa có keystore). Khi có keystore, APK cuối được ký trước khi upload.
+
+Cấu hình trong `config/signing.conf` hoặc bằng env:
+
+| Biến | Ý nghĩa |
+| --- | --- |
+| `SIGN_APK` | `auto` (mặc định), `true` (bắt buộc ký), `false` (không ký) |
+| `KEYSTORE_PATH` | Đường dẫn file `.jks` / `.keystore` |
+| `KEYSTORE_BASE64` | Nội dung keystore dạng base64 (dùng cho CI) |
+| `KEYSTORE_PASSWORD` | Mật khẩu keystore |
+| `KEY_ALIAS` | Alias của key |
+| `KEY_PASSWORD` | Mật khẩu key; mặc định dùng chung với `KEYSTORE_PASSWORD` |
+| `APKSIGNER` | Đường dẫn `apksigner` cụ thể (tùy chọn) |
+| `JARSIGNER` | Đường dẫn `jarsigner` cụ thể (tùy chọn) |
+
+Tạo keystore local:
+
+```bash
+mkdir -p signing
+keytool -genkeypair -v \
+  -keystore signing/morphe.jks \
+  -alias morphe \
+  -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Chạy với keystore:
+
+```bash
+export KEYSTORE_PATH=signing/morphe.jks
+export KEYSTORE_PASSWORD='...'
+export KEY_ALIAS=morphe
+export KEY_PASSWORD='...'
+bash patch.sh
+```
+
+Script ưu tiên `apksigner` (trong `PATH` hoặc `$ANDROID_HOME/build-tools`), sau đó fallback sang `jarsigner` của JDK. Nếu không tìm thấy tool ký mà keystore đã cấu hình, script sẽ báo lỗi.
+
+Trên GitHub Actions, thêm các repository secrets:
+
+```text
+KEYSTORE_BASE64      # base64 -w0 signing/morphe.jks
+KEYSTORE_PASSWORD
+KEY_ALIAS
+KEY_PASSWORD
+```
+
+Nếu các secret này để trống, bước ký sẽ tự bỏ qua.
 
 ## Release
 

@@ -6,6 +6,7 @@
 #   patch.sh              entrypoint
 #   config/apps/*.conf    profile app (thêm app mới = thêm file)
 #   config/aliases.conf   alias app (vd. ytmusic -> youtube-music)
+#   config/signing.conf   cấu hình ký APK
 #   lib/common.sh         biến dùng chung + log/die
 #   lib/config.sh         nạp profile + env override
 #   lib/github.sh         GitHub API + tải asset
@@ -13,6 +14,7 @@
 #   lib/versions.sh       parse/chọn version
 #   lib/apkmirror.sh      APKMirror + cache + merge bundle
 #   lib/morphe.sh         gọi Morphe CLI
+#   lib/signing.sh        ký APK bằng keystore
 #   lib/release.sh        tạo release + upload
 #   lib/main.sh           luồng chính
 #
@@ -24,7 +26,8 @@
 #      - Nhận biết variant APK hay BUNDLE.
 #      - Nếu là bundle (split APK) thì merge bằng APKEditor.
 #   5. Patch APK bằng Morphe CLI.
-#   6. Upload APK đã patch + MicroG lên GitHub Release (tag theo version patches).
+#   6. Ký APK bằng keystore nếu có cấu hình.
+#   7. Upload APK đã patch + MicroG lên GitHub Release (tag theo version patches).
 #
 # Yêu cầu: bash, curl, java (21+), sed, awk, grep, coreutils, unzip (hoặc jar).
 
@@ -37,6 +40,8 @@ cd "$ROOT_DIR"
 source "$ROOT_DIR/lib/common.sh"
 # shellcheck source=lib/config.sh
 source "$ROOT_DIR/lib/config.sh"
+# shellcheck source=config/signing.conf
+source "$ROOT_DIR/config/signing.conf"
 # shellcheck source=lib/github.sh
 source "$ROOT_DIR/lib/github.sh"
 # shellcheck source=lib/state.sh
@@ -47,6 +52,8 @@ source "$ROOT_DIR/lib/versions.sh"
 source "$ROOT_DIR/lib/apkmirror.sh"
 # shellcheck source=lib/morphe.sh
 source "$ROOT_DIR/lib/morphe.sh"
+# shellcheck source=lib/signing.sh
+source "$ROOT_DIR/lib/signing.sh"
 # shellcheck source=lib/release.sh
 source "$ROOT_DIR/lib/release.sh"
 # shellcheck source=lib/main.sh

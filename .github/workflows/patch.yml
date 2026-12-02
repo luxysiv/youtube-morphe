@@ -33,6 +33,11 @@ jobs:
         run: bash patch.sh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Ký APK nếu đã cấu hình secrets; nếu không, script tự bỏ qua.
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
       - name: Delete old releases
         uses: dev-drprasad/delete-older-releases@v0.3.4
