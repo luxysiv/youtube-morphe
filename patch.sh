@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 #
-# Patch YouTube via Morphe CLI — pure bash (curl + sed/awk, no Node/Playwright).
+# Patch YouTube (hoặc app khác) via Morphe CLI — pure bash (curl + sed/awk, no Node/Playwright).
 #
 # Logic tương đương bản Node cũ:
 #   1. Tải morphe-desktop (CLI) + morphe-patches mới nhất từ GitHub.
-#   2. Bỏ qua nếu đúng version patches đã từng release.
-#   3. Lấy danh sách version YouTube tương thích, chọn version mới nhất.
-#   4. Tải APK gốc (chưa patch) từ APKMirror (cache theo version).
+#   2. Bỏ qua nếu đúng version patches đã từng release (theo từng app).
+#   3. Lấy danh sách version tương thích của app, chọn version mới nhất.
+#   4. Tải file gốc (chưa patch) từ APKMirror (cache theo app + version).
+#      - Nhận biết variant APK hay BUNDLE.
+#      - Nếu là bundle (split APK) thì merge bằng APKEditor.
 #   5. Patch APK bằng Morphe CLI.
-#   6. Upload APK đã patch + MicroG lên GitHub Release.
+#   6. Upload APK đã patch + MicroG lên GitHub Release (tag theo version patches).
 #
-# Yêu cầu: bash, curl, java (21+), sed, awk, grep, coreutils.
+# Yêu cầu: bash, curl, java (21+), sed, awk, grep, coreutils, unzip (hoặc jar).
 
 set -Eeuo pipefail
 
@@ -26,6 +28,26 @@ CACHE_DIR="$ROOT_DIR/downloads"
 MIN_APK_SIZE=$((1024 * 1024)) # 1 MB
 MIN_FILE_SIZE=1024
 
+# App mặc định. Có thể override bằng env hoặc arg:
+#   TARGET_APP=youtube-music bash patch.sh
+#   bash patch.sh messenger
+# Hỗ trợ sẵn: youtube, youtube-music, messenger.
+TARGET_APP="${TARGET_APP:-youtube}"
+APP_NAME="${APP_NAME:-}"
+APP_PACKAGE="${APP_PACKAGE:-}"
+APKMIRROR_ORG="${APKMIRROR_ORG:-}"
+APKMIRROR_APP="${APKMIRROR_APP:-}"
+APKMIRROR_FILE_PREFIX="${APKMIRROR_FILE_PREFIX:-}"
+ARTIFACT_PREFIX="${ARTIFACT_PREFIX:-}"
+
+# Giữ lại giá trị override từ env để configure_target có thể gọi lại.
+APP_NAME_OVERRIDE="$APP_NAME"
+APP_PACKAGE_OVERRIDE="$APP_PACKAGE"
+APKMIRROR_ORG_OVERRIDE="$APKMIRROR_ORG"
+APKMIRROR_APP_OVERRIDE="$APKMIRROR_APP"
+APKMIRROR_FILE_PREFIX_OVERRIDE="$APKMIRROR_FILE_PREFIX"
+ARTIFACT_PREFIX_OVERRIDE="$ARTIFACT_PREFIX"
+
 TMP_DIR="$(mktemp -d)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
@@ -34,6 +56,52 @@ log() { printf '%s\n' "$*"; }
 die() {
   printf '\n❌ ERROR: %s\n' "$*" >&2
   exit 1
+}
+
+# Cấu hình app cần tải/patch. Có thể override từng biến bằng env.
+configure_target() {
+  # Reset về profile mặc định, sau đó áp lại override (nếu có).
+  APP_NAME="$APP_NAME_OVERRIDE"
+  APP_PACKAGE="$APP_PACKAGE_OVERRIDE"
+  APKMIRROR_ORG="$APKMIRROR_ORG_OVERRIDE"
+  APKMIRROR_APP="$APKMIRROR_APP_OVERRIDE"
+  APKMIRROR_FILE_PREFIX="$APKMIRROR_FILE_PREFIX_OVERRIDE"
+  ARTIFACT_PREFIX="$ARTIFACT_PREFIX_OVERRIDE"
+
+  case "$TARGET_APP" in
+    youtube)
+      APP_NAME="${APP_NAME:-YouTube}"
+      APP_PACKAGE="${APP_PACKAGE:-com.google.android.youtube}"
+      APKMIRROR_ORG="${APKMIRROR_ORG:-google-inc}"
+      APKMIRROR_APP="${APKMIRROR_APP:-youtube}"
+      APKMIRROR_FILE_PREFIX="${APKMIRROR_FILE_PREFIX:-youtube}"
+      ARTIFACT_PREFIX="${ARTIFACT_PREFIX:-youtube}"
+      ;;
+    youtube-music | ytmusic)
+      APP_NAME="${APP_NAME:-YouTube Music}"
+      APP_PACKAGE="${APP_PACKAGE:-com.google.android.apps.youtube.music}"
+      APKMIRROR_ORG="${APKMIRROR_ORG:-google-inc}"
+      APKMIRROR_APP="${APKMIRROR_APP:-youtube-music}"
+      APKMIRROR_FILE_PREFIX="${APKMIRROR_FILE_PREFIX:-youtube-music}"
+      ARTIFACT_PREFIX="${ARTIFACT_PREFIX:-youtube-music}"
+      ;;
+    messenger)
+      APP_NAME="${APP_NAME:-Messenger}"
+      APP_PACKAGE="${APP_PACKAGE:-com.facebook.orca}"
+      APKMIRROR_ORG="${APKMIRROR_ORG:-facebook-2}"
+      APKMIRROR_APP="${APKMIRROR_APP:-messenger}"
+      APKMIRROR_FILE_PREFIX="${APKMIRROR_FILE_PREFIX:-facebook-messenger}"
+      ARTIFACT_PREFIX="${ARTIFACT_PREFIX:-messenger}"
+      ;;
+    *)
+      APP_NAME="${APP_NAME:-$TARGET_APP}"
+      if [ -z "$APP_PACKAGE" ] || [ -z "$APKMIRROR_ORG" ] ||
+        [ -z "$APKMIRROR_APP" ] || [ -z "$APKMIRROR_FILE_PREFIX" ]; then
+        die "App chưa được cấu hình: $TARGET_APP. Dùng youtube, youtube-music, messenger hoặc set APP_PACKAGE/APKMIRROR_ORG/APKMIRROR_APP/APKMIRROR_FILE_PREFIX."
+      fi
+      ARTIFACT_PREFIX="${ARTIFACT_PREFIX:-$TARGET_APP}"
+      ;;
+  esac
 }
 
 # ================= UTIL =================
@@ -149,6 +217,9 @@ select_asset_name() { # jsonfile kind
     apk)
       json_asset_names <"$file" | grep '\.apk$' | head -n 1 || true
       ;;
+    apkeditor)
+      json_asset_names <"$file" | grep -i '^APKEditor.*\.jar$' | grep -iv 'sources' | head -n 1 || true
+      ;;
     *)
       return 1
       ;;
@@ -210,7 +281,11 @@ download_latest_asset() { # owner repo kind
 
 # ================= STATE =================
 
-build_patches_marker() { printf '<!-- patches-version: %s -->' "$1"; }
+build_patches_marker() { # patchesTag
+  # Marker theo app + patches version. Marker YouTube cũ không có app nên
+  # lần chạy đầu sẽ tạo release mới theo scheme <app>-<patches-version>.
+  printf '<!-- patches-version: %s app: %s -->' "$1" "${ARTIFACT_PREFIX:-youtube}"
+}
 
 is_patches_version_already_released() { # patchesTag
   local tag="$1" marker json count page
@@ -239,14 +314,14 @@ is_patches_version_already_released() { # patchesTag
 
 # ================= VERSIONS =================
 
-extract_youtube_versions() { # file -> "version patches" mỗi dòng
+extract_versions() { # file -> "version patches" mỗi dòng
   local file="$1" out
 
   out="$(sed -n '/Most common compatible versions/,/^[[:space:]]*$/p' "$file" |
-    sed -nE 's/^[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]+\(([0-9]+)[[:space:]]+patches\).*/\1 \2/p')"
+    sed -nE 's/^[[:space:]]*([0-9]+(\.[0-9]+)+)[[:space:]]+\(([0-9]+)[[:space:]]+patches\).*/\1 \3/p')"
 
   if [ -z "$out" ]; then
-    out="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' "$file" | awk '{ print $1, 0 }' | sort -u)"
+    out="$(grep -oE '[0-9]+(\.[0-9]+)+' "$file" | awk '{ print $1, 0 }' | sort -u)"
   fi
 
   printf '%s\n' "$out"
@@ -254,12 +329,22 @@ extract_youtube_versions() { # file -> "version patches" mỗi dòng
 
 pick_latest_version() { # stdin: "version patches"
   awk '
+    function vercmp(a, b,    na, nb, i, x, y) {
+      na = split(a, A, ".")
+      nb = split(b, B, ".")
+      for (i = 1; i <= na || i <= nb; i++) {
+        x = (i <= na) ? A[i] + 0 : 0
+        y = (i <= nb) ? B[i] + 0 : 0
+        if (x < y) return -1
+        if (x > y) return 1
+      }
+      return 0
+    }
     NF >= 2 {
-      split($1, a, ".")
-      score = a[1] * 1000000 + a[2] * 1000 + a[3]
-      if ($2 > bestPatches || ($2 == bestPatches && score > bestScore)) {
-        bestPatches = $2
-        bestScore = score
+      p = $2 + 0
+      if (p > bestPatches ||
+        (p == bestPatches && (best == "" || vercmp($1, best) > 0))) {
+        bestPatches = p
         best = $1
       }
     }
@@ -270,14 +355,90 @@ to_apkmirror_version() { printf '%s' "$1" | tr '.' '-'; }
 
 # ================= APKMIRROR =================
 
-is_valid_apk() { # path
-  [ -f "$1" ] && [ "$(wc -c <"$1")" -ge "$MIN_APK_SIZE" ]
+# Liệt kê entry trong file ZIP (APK hoặc bundle).
+zip_entries() { # path
+  local out
+
+  if command -v unzip >/dev/null 2>&1; then
+    if out="$(unzip -Z1 "$1" 2>/dev/null)"; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    # Một số bản unzip (vd. toybox trên Android) không hỗ trợ -Z.
+    unzip -l "$1" 2>/dev/null | awk '
+      NR > 3 && $1 ~ /^[0-9]+$/ {
+        name = $4
+        for (i = 5; i <= NF; i++) name = name " " $i
+        print name
+      }'
+    return 0
+  fi
+
+  if command -v jar >/dev/null 2>&1; then
+    jar tf "$1" 2>/dev/null
+    return 0
+  fi
+
+  return 1
 }
 
-get_apk_cache_path() { printf '%s/youtube-%s-universal.apk' "$CACHE_DIR" "$1"; }
+# Nhận biết file tải về là APK đơn hay bundle (split APK / .apkm / .apks).
+# Dựa vào nội dung file, KHÔNG dựa vào phần mở rộng.
+detect_archive_kind() { # path -> apk | bundle | invalid
+  local path="$1" sig entries
+
+  [ -f "$path" ] || {
+    printf 'invalid\n'
+    return 0
+  }
+  [ "$(wc -c <"$path" 2>/dev/null || printf 0)" -ge "$MIN_APK_SIZE" ] || {
+    printf 'invalid\n'
+    return 0
+  }
+
+  sig="$(od -An -tx1 -N4 "$path" 2>/dev/null | tr -d ' \n')"
+  case "$sig" in
+    504b*) ;; # "PK" — ZIP/APK/bundle
+    *)
+      printf 'invalid\n'
+      return 0
+      ;;
+  esac
+
+  entries="$(zip_entries "$path")" || {
+    printf 'invalid\n'
+    return 0
+  }
+  [ -n "$entries" ] || {
+    printf 'invalid\n'
+    return 0
+  }
+
+  if grep -qx 'AndroidManifest.xml' <<<"$entries"; then
+    printf 'apk\n'
+  elif grep -qE '(^|/)base\.apk$' <<<"$entries" || grep -qx 'toc.pb' <<<"$entries"; then
+    printf 'bundle\n'
+  elif grep -qx 'manifest.json' <<<"$entries" && grep -qE '\.apk$' <<<"$entries"; then
+    printf 'bundle\n'
+  else
+    printf 'invalid\n'
+  fi
+}
+
+is_valid_apk() { # path
+  [ -f "$1" ] && [ "$(detect_archive_kind "$1")" = "apk" ]
+}
+
+get_apk_cache_path() {
+  local prefix="${ARTIFACT_PREFIX:-youtube}"
+  printf '%s/%s-%s-universal.apk' "$CACHE_DIR" "$prefix" "$1"
+}
 
 find_cached_apk() { # version
-  local version="$1" canonical f n
+  local version="$1" canonical f n prefix name_key
+  prefix="${ARTIFACT_PREFIX:-youtube}"
+  name_key="${APP_NAME:-YouTube}"
+  name_key="${name_key// /_}"
   canonical="$(get_apk_cache_path "$version")"
 
   if is_valid_apk "$canonical"; then
@@ -291,7 +452,7 @@ find_cached_apk() { # version
     [ -e "$f" ] || continue
     n="$(basename "$f")"
     case "$n" in
-      "youtube-${version}-"* | "com.google.android.youtube_${version}"* | "YouTube_${version}"*)
+      "${prefix}-${version}-"* | "${APP_PACKAGE}_${version}"* | "${name_key}_${version}"*)
         if is_valid_apk "$f"; then
           printf '%s\n' "$f"
           return 0
@@ -304,16 +465,25 @@ find_cached_apk() { # version
 }
 
 prune_apk_cache() { # keepPath
-  local keep="$1" f n
+  local keep="$1" f n prefix name_key
   [ -d "$CACHE_DIR" ] || return 0
+  prefix="${ARTIFACT_PREFIX:-youtube}"
+  name_key="${APP_NAME:-YouTube}"
+  name_key="${name_key// /_}"
   keep="$(cd "$(dirname "$keep")" && pwd)/$(basename "$keep")"
 
-  for f in "$CACHE_DIR"/*.apk "$CACHE_DIR"/*.part; do
+  for f in "$CACHE_DIR"/*.apk "$CACHE_DIR"/*.apkm "$CACHE_DIR"/*.apks \
+    "$CACHE_DIR"/*.xapk "$CACHE_DIR"/*.part; do
     [ -e "$f" ] || continue
+    n="$(basename "$f")"
+    # Chỉ dọn cache của app hiện tại, giữ cache của app khác.
+    case "$n" in
+      "${prefix}-"[0-9]* | "${APP_PACKAGE}_"* | "${name_key}_"[0-9]*) ;;
+      *) continue ;;
+    esac
     f="$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"
     [ "$f" = "$keep" ] && continue
-    n="$(basename "$f")"
-    rm -f "$f" && log "🧹 Pruned cached APK: $n"
+    rm -f "$f" && log "🧹 Pruned cached file: $n"
   done
 }
 
@@ -328,23 +498,109 @@ fetch_html() { # url outfile [referer]
   fi
 }
 
-# Tìm URL variant "APK / universal / nodpi" trong trang release của APKMirror.
-parse_apkmirror_variant() { # htmlfile
-  awk -v RS='<div class="table-row' 'BEGIN { ORS = "\n" }
+apkmirror_url() { # href
+  case "$1" in
+    http://* | https://*) printf '%s\n' "$1" ;;
+    /*) printf 'https://www.apkmirror.com%s\n' "$1" ;;
+    *) printf 'https://www.apkmirror.com/%s\n' "$1" ;;
+  esac
+}
+
+# Liệt kê variant trong trang release APKMirror.
+# Output mỗi dòng: kind <TAB> arch <TAB> dpi <TAB> href
+parse_apkmirror_variants() { # htmlfile
+  awk -v RS='<div class="table-row headerFont">' '
+    function cell_value(s,    p) {
+      # Bỏ phần attribute còn sót lại của thẻ <div class="table-cell ...">
+      p = index(s, ">"); if (p) s = substr(s, p + 1)
+      # Chỉ lấy nội dung của cell, không lấy các cell/row phía sau.
+      p = index(s, "</div>"); if (p) s = substr(s, 1, p - 1)
+      gsub(/<[^>]*>/, " ", s)
+      gsub(/&nbsp;/, " ", s)
+      gsub(/[[:space:]]+/, " ", s)
+      sub(/^ /, "", s); sub(/ $/, "", s)
+      return s
+    }
+
+    BEGIN { ORS = "\n" }
     NR > 1 {
-      block = substr($0, 1, 3000)
-      text = tolower(block)
-      gsub(/<[^>]*>/, " ", text)
-      if (text ~ /apk/ && text !~ /bundle/ && text ~ /universal/ && text ~ /nodpi/) {
-        if (match(block, /<a class="accent_color" href="[^"]+"/)) {
-          h = substr(block, RSTART, RLENGTH)
-          sub(/.*href="/, "", h)
-          sub(/"$/, "", h)
-          print h
-          exit
-        }
-      }
+      block = $0
+      if (!match(block, /<a class="accent_color" href="[^"]+"/)) next
+
+      href = substr(block, RSTART, RLENGTH)
+      sub(/.*href="/, "", href)
+      sub(/"$/, "", href)
+
+      n = split(block, cells, /<div class="table-cell/)
+      if (n < 5) next
+
+      head = toupper(cells[2])
+      kind = ""
+      if (head ~ />BUNDLE[[:space:]<]/) kind = "BUNDLE"
+      else if (head ~ />APK[[:space:]<]/) kind = "APK"
+      if (kind == "") next
+
+      arch = cell_value(cells[3])
+      dpi = cell_value(cells[5])
+
+      printf "%s\t%s\t%s\t%s\n", kind, arch, dpi, href
     }' "$1"
+}
+
+variant_rank() { # kind arch dpi
+  local kind="$1" arch="$2" dpi="$3" universal=0 nodpi=0
+
+  case "$arch" in *[Uu][Nn][Ii][Vv][Ee][Rr][Ss][Aa][Ll]*) universal=1 ;; esac
+  case "$dpi" in *[Nn][Oo][Dd][Pp][Ii]*) nodpi=1 ;; esac
+
+  if [ "$kind" = "APK" ]; then
+    if [ "$universal" -eq 1 ] && [ "$nodpi" -eq 1 ]; then echo 10
+    elif [ "$universal" -eq 1 ]; then echo 20
+    elif [ "$nodpi" -eq 1 ]; then echo 50
+    else echo 60
+    fi
+  else
+    if [ "$universal" -eq 1 ] && [ "$nodpi" -eq 1 ]; then echo 30
+    elif [ "$universal" -eq 1 ]; then echo 40
+    elif [ "$nodpi" -eq 1 ]; then echo 70
+    else echo 80
+    fi
+  fi
+}
+
+# Chọn variant tốt nhất: ưu tiên APK universal/nodpi, sau đó bundle universal.
+# Nếu release chỉ có bundle thì vẫn tải bundle và merge bằng APKEditor.
+select_apkmirror_variant() { # htmlfile
+  local file="$1" lines kind arch dpi href rank
+  local best_rank="" best_kind="" best_arch="" best_dpi="" best_href=""
+
+  lines="$(parse_apkmirror_variants "$file")"
+  [ -n "$lines" ] || return 1
+
+  log "📋 VARIANTS:"
+  while IFS=$'\t' read -r kind arch dpi href; do
+    [ -n "$kind" ] || continue
+    log " - $kind | $arch | $dpi"
+  done <<<"$lines"
+
+  while IFS=$'\t' read -r kind arch dpi href; do
+    [ -n "$href" ] || continue
+    rank="$(variant_rank "$kind" "$arch" "$dpi")"
+    if [ -z "$best_rank" ] || [ "$rank" -lt "$best_rank" ]; then
+      best_rank="$rank"
+      best_kind="$kind"
+      best_arch="$arch"
+      best_dpi="$dpi"
+      best_href="$href"
+    fi
+  done <<<"$lines"
+
+  [ -n "$best_href" ] || return 1
+
+  VARIANT_KIND="$best_kind"
+  VARIANT_ARCH="$best_arch"
+  VARIANT_DPI="$best_dpi"
+  VARIANT_HREF="$best_href"
 }
 
 # Lấy href của nút download trên trang variant.
@@ -377,66 +633,116 @@ parse_download_link() { # htmlfile
     }' "$1"
 }
 
+# Merge bundle (split APK) thành 1 APK bằng APKEditor.
+merge_bundle_with_apkeditor() { # bundle outApk
+  local bundle="$1" out="$2" apkeditor logfile code kind
+
+  log "🌐 FETCH: APKEditor"
+  download_latest_asset "REAndroid" "APKEditor" "apkeditor"
+  apkeditor="$GH_ASSET_PATH"
+
+  log "🧩 Merging bundle with APKEditor..."
+  rm -f "$out"
+
+  logfile="$TMP_DIR/apkeditor.log"
+  set +e
+  java -jar "$apkeditor" m -i "$bundle" -o "$out" 2>&1 | tee "$logfile"
+  code="${PIPESTATUS[0]}"
+  set -e
+
+  if [ "$code" -ne 0 ]; then
+    log "❌ APKEditor exit code: $code"
+    rm -f "$out"
+    return 1
+  fi
+
+  kind="$(detect_archive_kind "$out")"
+  if [ "$kind" != "apk" ]; then
+    log "❌ APKEditor output is not a valid APK ($kind)"
+    rm -f "$out"
+    return 1
+  fi
+
+  log "✅ Merged APK: $out"
+  return 0
+}
+
 download_apk() { # version -> in ra path
-  local version="$1" cached slug list_url rel_html variant variant_url var_html
-  local dl_page dl_html dl_link cache_path temp_path
+  local version="$1" cached slug list_url rel_html variant_url var_html
+  local button dl_page dl_html dl_link cache_path temp_path kind prefix
+  prefix="${ARTIFACT_PREFIX:-youtube}"
 
   if cached="$(find_cached_apk "$version")"; then
-    log "⚡ Cache hit: reuse APK $version"
+    log "⚡ Cache hit: reuse ${APP_NAME:-$prefix} APK $version"
     log "📦 CACHED APK: $cached"
     prune_apk_cache "$cached"
     APK_PATH="$cached"
     return 0
   fi
 
-  log "📥 Cache miss: download APK $version"
+  log "📥 Cache miss: download ${APP_NAME:-$prefix} $version"
 
   mkdir -p "$CACHE_DIR"
 
   slug="$(to_apkmirror_version "$version")"
-  list_url="https://www.apkmirror.com/apk/google-inc/youtube/youtube-${slug}-release/"
+  list_url="https://www.apkmirror.com/apk/${APKMIRROR_ORG}/${APKMIRROR_APP}/${APKMIRROR_FILE_PREFIX}-${slug}-release/"
 
   log "🌐 LIST: $list_url"
 
   rel_html="$TMP_DIR/apkmirror-list.html"
   fetch_html "$list_url" "$rel_html" || die "Không tải được trang APKMirror: $list_url"
 
-  variant="$(parse_apkmirror_variant "$rel_html")"
-  [ -n "$variant" ] || die "No variant found"
+  select_apkmirror_variant "$rel_html" ||
+    die "Không tìm thấy variant APK/BUNDLE cho version $version"
 
-  variant_url="https://www.apkmirror.com$variant"
+  variant_url="$(apkmirror_url "$VARIANT_HREF")"
   log "➡️ VARIANT: $variant_url"
+  log "🎯 SELECTED: $VARIANT_KIND | ${VARIANT_ARCH:-?} | ${VARIANT_DPI:-?}"
 
   var_html="$TMP_DIR/apkmirror-variant.html"
   fetch_html "$variant_url" "$var_html" || die "Không tải được trang variant: $variant_url"
 
-  local button
   button="$(parse_download_button "$var_html")"
   [ -n "$button" ] || die "Không tìm thấy nút download"
 
-  dl_page="https://www.apkmirror.com$button"
+  dl_page="$(apkmirror_url "$button")"
   dl_html="$TMP_DIR/apkmirror-download.html"
   fetch_html "$dl_page" "$dl_html" "$variant_url" || die "Không tải được trang download: $dl_page"
 
   dl_link="$(parse_download_link "$dl_html")"
-  [ -n "$dl_link" ] || die "Không tìm thấy link tải APK"
+  [ -n "$dl_link" ] || die "Không tìm thấy link tải APK/BUNDLE"
 
   cache_path="$(get_apk_cache_path "$version")"
-  temp_path="$cache_path.part"
+  temp_path="$CACHE_DIR/${prefix}-${version}-download.part"
+  rm -f "$temp_path"
 
-  log "⬇️ Downloading APK..."
+  log "⬇️ Downloading ($VARIANT_KIND)..."
   if ! curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-    -A "$UA" -e "$dl_page" -o "$temp_path" "https://www.apkmirror.com$dl_link"; then
+    -A "$UA" -e "$dl_page" -o "$temp_path" "$(apkmirror_url "$dl_link")"; then
     rm -f "$temp_path"
-    die "Download APK thất bại"
+    die "Download APK/BUNDLE thất bại"
   fi
 
-  if ! is_valid_apk "$temp_path"; then
-    rm -f "$temp_path"
-    die "Downloaded APK is invalid/too small: $temp_path"
-  fi
+  kind="$(detect_archive_kind "$temp_path")"
+  case "$kind" in
+    apk)
+      log "📦 Detected: single APK"
+      mv -f "$temp_path" "$cache_path"
+      ;;
+    bundle)
+      log "🧩 Detected: bundle (split APKs) — cần merge"
+      if ! merge_bundle_with_apkeditor "$temp_path" "$cache_path"; then
+        rm -f "$temp_path" "$cache_path"
+        die "Merge bundle bằng APKEditor thất bại"
+      fi
+      rm -f "$temp_path"
+      ;;
+    *)
+      rm -f "$temp_path"
+      die "File tải về không phải APK/BUNDLE hợp lệ (Cloudflare chặn hoặc thiếu unzip/jar để nhận diện)"
+      ;;
+  esac
 
-  mv -f "$temp_path" "$cache_path"
   log "💾 Cached APK: $cache_path"
 
   prune_apk_cache "$cache_path"
@@ -481,12 +787,16 @@ patch_apk() { # desktop patches apk -> PATCHED_APK
 
 # ================= RELEASE UPLOAD =================
 
-build_release_body() { # patchesTag rawBody -> body (JSON-escaped)
-  local tag="${1:-unknown}" notes="${2:-}" marker
+build_release_body() { # patchesTag rawBody [appVersion] -> body (JSON-escaped)
+  local tag="${1:-unknown}" notes="${2:-}" app_version="${3:-}" marker
   marker="$(build_patches_marker "$tag")"
   [ -n "$notes" ] || notes="_Không có ghi chú release._"
 
-  printf '## 📦 Morphe Patches\\n**Version:** `%s`\\n\\n%s\\n\\n%s' "$tag" "$notes" "$marker"
+  printf '## 📦 Morphe Patches — %s\\n**Patches version:** `%s`' "${APP_NAME:-App}" "$tag"
+  if [ -n "$app_version" ]; then
+    printf '\\n**App version:** `%s`' "$app_version"
+  fi
+  printf '\\n\\n%s\\n\\n%s' "$notes" "$marker"
 }
 
 get_or_create_release() { # tag body
@@ -561,9 +871,10 @@ upload_apk_release() { # version apkPath patchesTag patchesBody
 
   [ -n "$TOKEN" ] || die "Missing GITHUB_TOKEN"
   [ -n "$REPO" ] || die "Missing GITHUB_REPOSITORY"
+  [ -n "$patches_tag" ] || die "Missing morphe-patches version"
 
-  tag="youtube-$version"
-  body="$(build_release_body "$patches_tag" "$patches_body")"
+  tag="${ARTIFACT_PREFIX:-youtube}-$patches_tag"
+  body="$(build_release_body "$patches_tag" "$patches_body" "$version")"
 
   get_or_create_release "$tag" "$body"
 
@@ -584,6 +895,8 @@ main() {
   local desktop patches patches_tag patches_body versions selected apk final_name final_path
 
   log "🚀 START"
+  log "📱 APP: $APP_NAME ($APP_PACKAGE)"
+  log "🔗 APKMirror: ${APKMIRROR_ORG}/${APKMIRROR_APP}/${APKMIRROR_FILE_PREFIX}"
   log ""
 
   # 1. Desktop CLI
@@ -601,11 +914,13 @@ main() {
 
   log "📦 PATCHES: $patches"
   log "🏷️ Patches version: ${patches_tag:-unknown}"
+  [ -n "$patches_tag" ] || die "Không lấy được version morphe-patches"
+  log "🏷️ Release tag: ${ARTIFACT_PREFIX:-youtube}-$patches_tag"
 
   # 2b. Bỏ qua nếu version patches này đã release
   if is_patches_version_already_released "$patches_tag"; then
     log ""
-    log "⏭️ SKIP: patches $patches_tag patched, skip."
+    log "⏭️ SKIP: patches $patches_tag đã release cho $APP_NAME."
     log "──────────────"
     return 0
   fi
@@ -614,13 +929,13 @@ main() {
   log "⬇️ Extract versions (list-versions)..."
 
   local versions_file="$TMP_DIR/versions.txt"
-  java -jar "$desktop" list-versions -f com.google.android.youtube --patches="$patches" \
+  java -jar "$desktop" list-versions -f "$APP_PACKAGE" --patches="$patches" \
     >"$versions_file" 2>&1 || {
     cat "$versions_file" >&2
     die "list-versions thất bại"
   }
 
-  versions="$(extract_youtube_versions "$versions_file")"
+  versions="$(extract_versions "$versions_file")"
   [ -n "$versions" ] || die "No versions found from desktop"
 
   log "📋 ALL VERSIONS:"
@@ -630,7 +945,7 @@ main() {
   [ -n "$selected" ] || die "Failed to pick latest version"
 
   log ""
-  log "➡️ TARGET: $selected"
+  log "➡️ TARGET: $APP_NAME $selected"
 
   # 4. Download APK
   log "🌐 SOURCE: APKMirror"
@@ -644,7 +959,7 @@ main() {
   log "📦 PATCHED: $PATCHED_APK"
 
   # 6. Rename / copy
-  final_name="youtube-${selected}-morphe.apk"
+  final_name="${ARTIFACT_PREFIX:-youtube}-${selected}-morphe.apk"
   final_path="$ROOT_DIR/$final_name"
   cp -f "$PATCHED_APK" "$final_path"
   log "📝 FINAL: $final_path"
@@ -664,6 +979,12 @@ main() {
   log "📦 PATCHED: $PATCHED_APK"
   log "📦 OUTPUT: $final_path"
 }
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  TARGET_APP="${1:-${TARGET_APP:-youtube}}"
+fi
+TARGET_APP="${TARGET_APP:-youtube}"
+configure_target
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   main "$@"
