@@ -4,6 +4,30 @@ Tự động tải + patch YouTube APK bằng APKMirror và Morphe CLI. Mặc đ
 
 Viết bằng **bash thuần** (không cần Node.js/Playwright). Chỉ cần `curl`, `java` 21+, `sed`, `awk`, `grep`, `unzip` (hoặc `jar`).
 
+## Cấu trúc file
+
+```text
+patch.sh                 # entrypoint
+config/
+  aliases.conf           # alias app (vd. ytmusic -> youtube-music)
+  apps/
+    youtube.conf         # profile từng app
+    youtube-music.conf
+    messenger.conf
+lib/
+  common.sh              # biến dùng chung, log/die
+  config.sh              # nạp profile + env override
+  github.sh              # GitHub API + tải asset
+  state.sh               # marker + kiểm tra patches version
+  versions.sh            # parse/chọn version
+  apkmirror.sh           # APKMirror + cache + merge bundle
+  morphe.sh              # gọi Morphe CLI
+  release.sh             # tạo release + upload
+  main.sh                # luồng chính
+```
+
+Muốn thêm app mà không sửa code, chỉ cần thêm một file trong `config/apps/`.
+
 ## Cách hoạt động
 
 1. Tải `morphe-desktop` (CLI) và `morphe-patches` mới nhất từ GitHub.
@@ -45,7 +69,38 @@ Các profile có sẵn:
 | `youtube-music` / `ytmusic` | `com.google.android.apps.youtube.music` | `google-inc/youtube-music` |
 | `messenger` | `com.facebook.orca` | `facebook-2/messenger` |
 
-Có thể thêm app mới mà không sửa code bằng cách override đầy đủ:
+### Thêm app mới bằng file config
+
+Tạo `config/apps/my-app.conf`:
+
+```bash
+APP_NAME="My App"
+APP_PACKAGE="com.example.myapp"
+APKMIRROR_ORG="example-org"
+APKMIRROR_APP="my-app"
+APKMIRROR_FILE_PREFIX="my-app"
+ARTIFACT_PREFIX="my-app"
+```
+
+Sau đó chạy:
+
+```bash
+TARGET_APP=my-app bash patch.sh
+# hoặc
+bash patch.sh my-app
+```
+
+Nếu muốn alias ngắn hơn, thêm vào `config/aliases.conf`:
+
+```text
+myapp  my-app
+```
+
+Rồi dùng `bash patch.sh myapp`.
+
+### Override tạm bằng env
+
+Không muốn tạo file config thì có thể override trực tiếp:
 
 ```bash
 TARGET_APP=my-app \
