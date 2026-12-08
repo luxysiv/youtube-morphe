@@ -2,7 +2,15 @@
 # Biến dùng chung + helper cơ bản.
 # File này được source từ patch.sh, không chạy trực tiếp.
 
-UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+# Cloudflare trên APKMirror trả 403 "Just a moment..." với curl trần (HTTP/1.1,
+# thiếu header trình duyệt). Dùng UA/client hints mới và HTTP/2 nếu curl hỗ trợ.
+UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+UA_CH_UA='"Chromium";v="131", "Not_A Brand";v="24"'
+CURL_HTTP2_OPTS=()
+if curl --version 2>/dev/null | grep -q 'HTTP2'; then
+  CURL_HTTP2_OPTS=(--http2)
+fi
+
 API="https://api.github.com"
 TOKEN="${GITHUB_TOKEN:-}"
 REPO="${GITHUB_REPOSITORY:-}"

@@ -134,16 +134,34 @@ prune_apk_cache() { # keepPath
   done
 }
 
+# Gọi curl với header giống trình duyệt để tránh Cloudflare chặn (403).
+# APKMirror chỉ trả HTML khi request có HTTP/2 + đầy đủ client hints.
+apkmirror_curl() {
+  local -a opts=(
+    "${CURL_HTTP2_OPTS[@]}"
+    --compressed
+    -A "$UA"
+    -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'
+    -H 'accept-language: en-US,en;q=0.9'
+    -H "sec-ch-ua: ${UA_CH_UA}"
+    -H 'sec-ch-ua-mobile: ?0'
+    -H 'sec-ch-ua-platform: "Windows"'
+    -H 'sec-fetch-dest: document'
+    -H 'sec-fetch-mode: navigate'
+    -H 'sec-fetch-site: none'
+    -H 'sec-fetch-user: ?1'
+    -H 'upgrade-insecure-requests: 1'
+  )
+  curl "${opts[@]}" "$@"
+}
+
 # Tải HTML và in ra stdout (không ghi file rác).
 fetch_html() { # url [referer]
   local url="$1" ref="${2:-}"
-  if [ -n "$ref" ]; then
-    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -A "$UA" -e "$ref" "$url" ||
-      return 1
-  else
-    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -A "$UA" "$url" ||
-      return 1
-  fi
+  local -a ref_opts=()
+  [ -n "$ref" ] && ref_opts=(-e "$ref")
+  apkmirror_curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+    "${ref_opts[@]}" "$url"
 }
 
 apkmirror_url() { # href
@@ -364,8 +382,8 @@ download_apk() { # version -> in ra path
   rm -f "$temp_path"
 
   log "⬇️ Downloading ($VARIANT_KIND)..."
-  if ! curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-    -A "$UA" -e "$dl_page" -o "$temp_path" "$(apkmirror_url "$dl_link")"; then
+  if ! apkmirror_curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+    -e "$dl_page" -o "$temp_path" "$(apkmirror_url "$dl_link")"; then
     rm -f "$temp_path"
     die "Download APK/BUNDLE thất bại"
   fi
