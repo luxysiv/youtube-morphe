@@ -159,7 +159,7 @@ apkmirror_ensure_playwright() {
   [ -d "$dir/node_modules/playwright-core" ] && return 0
   command -v npm >/dev/null 2>&1 || return 1
 
-  printf '🌐 Cài playwright-core (một lần) để lấy cookie Cloudflare...\n' >&2
+  log_err "🌐 Cài playwright-core (một lần) để lấy cookie Cloudflare..."
   mkdir -p "$dir"
   [ -f "$dir/package.json" ] || printf '{"private":true}\n' >"$dir/package.json"
   (
@@ -257,7 +257,7 @@ JS
   fi
 
   mkdir -p "$(dirname "$APKMIRROR_COOKIE_FILE")"
-  printf '🍪 Lấy cookie Cloudflare bằng Chrome (%s)...\n' "$mode" >&2
+  log_err "🍪 Lấy cookie Cloudflare bằng Chrome ($mode)..."
   if PLAYWRIGHT_DIR="$APKMIRROR_BROWSER_DIR" \
     "${runner[@]}" node "$script" "$url" "$APKMIRROR_COOKIE_FILE.tmp" "$bin" "$UA" "$mode"; then
     mv -f "$APKMIRROR_COOKIE_FILE.tmp" "$APKMIRROR_COOKIE_FILE"
@@ -303,7 +303,7 @@ fetch_html() { # url [referer]
   fi
 
   # Cookie hết hạn hoặc chưa có: lấy cookie mới bằng Chrome rồi thử lại.
-  printf '⚠️ Cloudflare chặn request, thử lấy cookie mới...\n' >&2
+  log_err "⚠️ Cloudflare chặn request, thử lấy cookie mới..."
   apkmirror_refresh_cookies "$url" || return 1
   apkmirror_curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
     "${ref_opts[@]}" "$url"
@@ -533,7 +533,7 @@ download_apk() { # version -> in ra path
   log "⬇️ Downloading ($VARIANT_KIND)..."
   if ! apkmirror_curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
     -e "$dl_page" -o "$temp_path" "$(apkmirror_url "$dl_link")"; then
-    printf '⚠️ Tải file bị chặn, thử lại với cookie mới...\n' >&2
+    log_err "⚠️ Tải file bị chặn, thử lại với cookie mới..."
     apkmirror_refresh_cookies "$dl_page" || true
     if ! apkmirror_curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
       -e "$dl_page" -o "$temp_path" "$(apkmirror_url "$dl_link")"; then

@@ -2,8 +2,8 @@
 # Biến dùng chung + helper cơ bản.
 # File này được source từ patch.sh, không chạy trực tiếp.
 
-# Cloudflare trên APKMirror trả 403 "Just a moment..." với curl trần (thiếu header
-# trình duyệt). Dùng UA/client hints mới, kèm HTTP/2 nếu curl hỗ trợ.
+# Cloudflare trên APKMirror chặn curl trần bằng 403 "Just a moment...".
+# Dùng UA/client hints mới + HTTP/2; cookie cf_clearance (nếu có) do apkmirror.sh quản lý.
 UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 UA_CH_UA='"Chromium";v="131", "Not_A Brand";v="24"'
 CURL_HTTP2_OPT=""
@@ -24,6 +24,8 @@ cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
 log() { printf '%s\n' "$*"; }
+# Log ra stderr cho các hàm có stdout được gán vào biến (không làm bẩn dữ liệu).
+log_err() { printf '%s\n' "$*" >&2; }
 die() {
   printf '\n❌ ERROR: %s\n' "$*" >&2
   exit 1
