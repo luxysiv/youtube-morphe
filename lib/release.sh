@@ -11,7 +11,10 @@ build_release_body() { # patchesTag rawBody [appVersion] -> body (JSON-escaped)
   if [ -n "$app_version" ]; then
     printf '\\n**App version:** `%s`' "$app_version"
   fi
-  printf '\\n\\n%s\\n\\n%s' "$notes" "$marker"
+  # Giới thiệu/thay đổi của Morphe thường rất dài: thu gọn trong <details>,
+  # chỉ mở ra khi người dùng bấm vào.
+  printf '\\n\\n<details>\\n<summary>📝 Giới thiệu Morphe Patches (bấm để xem)</summary>\\n\\n%s\\n\\n</details>\\n\\n%s' \
+    "$notes" "$marker"
 }
 
 get_or_create_release() { # tag body
