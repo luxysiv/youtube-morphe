@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Patch YouTube (hoặc app khác) via Morphe CLI — pure bash (curl + sed/awk, no Node/Playwright).
+# Patch YouTube (hoặc app khác) via Morphe CLI — bash + curl + sed/awk.
+# Chrome/Node là tùy chọn: nếu có, script dùng để lấy cookie vượt Cloudflare APKMirror.
 #
 # Cấu trúc:
 #   patch.sh              entrypoint
@@ -30,6 +31,8 @@
 #   7. Upload APK đã patch + MicroG lên GitHub Release (tag theo version patches).
 #
 # Yêu cầu: bash, curl, java (21+), sed, awk, grep, coreutils, unzip (hoặc jar).
+# Tùy chọn: node + npm + Chrome/Chromium (xvfb nếu chạy headless) để lấy cookie
+# Cloudflare ổn định; thiếu các thứ này script vẫn chạy với header trình duyệt.
 
 set -Eeuo pipefail
 

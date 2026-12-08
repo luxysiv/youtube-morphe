@@ -134,7 +134,141 @@ prune_apk_cache() { # keepPath
   done
 }
 
-# Gọi curl với header giống trình duyệt để tránh Cloudflare chặn (403).
+# Cloudflare (APKMirror) thường trả 403 "Just a moment..." cho curl. Header giả lập
+# trình duyệt chỉ đôi lúc qua được, nên ta mở Chrome thật để giải challenge lấy
+# cookie cf_clearance rồi dùng cookie đó cho mọi request curl tiếp theo.
+APKMIRROR_COOKIE_FILE="${APKMIRROR_COOKIE_FILE:-$CACHE_DIR/.apkmirror-cookies.txt}"
+APKMIRROR_BROWSER_DIR="${APKMIRROR_BROWSER_DIR:-$CACHE_DIR/.apkmirror-browser}"
+
+# Tìm Chrome/Chromium có sẵn (GitHub Actions có sẵn google-chrome).
+apkmirror_browser_bin() {
+  local b
+  for b in google-chrome google-chrome-stable chromium chromium-browser chrome; do
+    if command -v "$b" >/dev/null 2>&1; then
+      command -v "$b"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Cài playwright-core vào cache (chỉ lần đầu) — dùng Chrome có sẵn, không tải browser.
+apkmirror_ensure_playwright() {
+  local dir="$APKMIRROR_BROWSER_DIR"
+
+  [ -d "$dir/node_modules/playwright-core" ] && return 0
+  command -v npm >/dev/null 2>&1 || return 1
+
+  printf '🌐 Cài playwright-core (một lần) để lấy cookie Cloudflare...\n' >&2
+  mkdir -p "$dir"
+  [ -f "$dir/package.json" ] || printf '{"private":true}\n' >"$dir/package.json"
+  (
+    cd "$dir" &&
+      npm install --no-save --no-audit --no-fund --loglevel=error playwright-core >/dev/null 2>&1
+  ) || return 1
+
+  [ -d "$dir/node_modules/playwright-core" ]
+}
+
+# Mở Chrome (chạy JS) để vượt challenge Cloudflare và lưu cookie jar kiểu Netscape.
+# Trả về 0 nếu trang đã qua challenge và có cookie cf_clearance.
+apkmirror_refresh_cookies() { # [url]
+  local url="${1:-https://www.apkmirror.com/}" bin script mode=headless
+  local -a runner=()
+
+  bin="$(apkmirror_browser_bin)" || return 1
+  command -v node >/dev/null 2>&1 || return 1
+  apkmirror_ensure_playwright || return 1
+
+  script="$TMP_DIR/apkmirror-cookies.mjs"
+  cat >"$script" <<'JS'
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+
+const require = createRequire(process.env.PLAYWRIGHT_DIR + '/');
+const { chromium } = require('playwright-core');
+
+const [url, outPath, bin, ua, mode] = process.argv.slice(2);
+
+const browser = await chromium.launch({
+  executablePath: bin,
+  headless: mode !== 'headed',
+  args: ['--no-sandbox', '--disable-blink-features=AutomationControlled'],
+});
+const ctx = await browser.newContext({
+  userAgent: ua,
+  locale: 'en-US',
+  viewport: { width: 1365, height: 900 },
+});
+await ctx.addInitScript(() => {
+  Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+});
+
+const page = await ctx.newPage();
+let ok = false;
+try {
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  for (let i = 0; i < 30; i++) {
+    const [title, html] = await Promise.all([
+      page.title().catch(() => ''),
+      page.content().catch(() => ''),
+    ]);
+    if (
+      !/just a moment/i.test(title) &&
+      (html.includes('table-row headerFont') ||
+        html.includes('downloadButton') ||
+        html.includes('id="download-link"'))
+    ) {
+      ok = true;
+      break;
+    }
+    await page.waitForTimeout(2000);
+  }
+} catch (e) {
+  console.error('browser error:', e.message);
+}
+
+const cookies = await ctx.cookies().catch(() => []);
+const cleared = cookies.some((c) => c.name === 'cf_clearance');
+let jar = '# Netscape HTTP Cookie File\n';
+for (const c of cookies) {
+  jar +=
+    [
+      c.domain,
+      c.domain.startsWith('.') ? 'TRUE' : 'FALSE',
+      c.path,
+      c.secure ? 'TRUE' : 'FALSE',
+      c.expires && c.expires > 0 ? Math.floor(c.expires) : 0,
+      c.name,
+      c.value,
+    ].join('\t') + '\n';
+}
+fs.writeFileSync(outPath, jar);
+await browser.close().catch(() => {});
+
+console.error(`cookie: cleared=${cleared} page=${ok} count=${cookies.length}`);
+process.exit(ok && cleared ? 0 : 1);
+JS
+
+  # Challenge dễ qua hơn ở chế độ có giao diện; CI dùng xvfb.
+  if [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
+    runner=(xvfb-run -a)
+    mode=headed
+  fi
+
+  mkdir -p "$(dirname "$APKMIRROR_COOKIE_FILE")"
+  printf '🍪 Lấy cookie Cloudflare bằng Chrome (%s)...\n' "$mode" >&2
+  if PLAYWRIGHT_DIR="$APKMIRROR_BROWSER_DIR" \
+    "${runner[@]}" node "$script" "$url" "$APKMIRROR_COOKIE_FILE.tmp" "$bin" "$UA" "$mode"; then
+    mv -f "$APKMIRROR_COOKIE_FILE.tmp" "$APKMIRROR_COOKIE_FILE"
+    return 0
+  fi
+
+  rm -f "$APKMIRROR_COOKIE_FILE.tmp"
+  return 1
+}
+
+# Gọi curl với header giống trình duyệt + cookie Cloudflare (nếu có).
 apkmirror_curl() {
   local -a opts=(
     --compressed
@@ -151,6 +285,9 @@ apkmirror_curl() {
     -H 'upgrade-insecure-requests: 1'
   )
   [ -n "$CURL_HTTP2_OPT" ] && opts=("$CURL_HTTP2_OPT" "${opts[@]}")
+  if [ -s "$APKMIRROR_COOKIE_FILE" ]; then
+    opts+=(-b "$APKMIRROR_COOKIE_FILE" -c "$APKMIRROR_COOKIE_FILE")
+  fi
   curl "${opts[@]}" "$@"
 }
 
@@ -159,6 +296,15 @@ fetch_html() { # url [referer]
   local url="$1" ref="${2:-}"
   local -a ref_opts=()
   [ -n "$ref" ] && ref_opts=(-e "$ref")
+
+  if apkmirror_curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors \
+    "${ref_opts[@]}" "$url"; then
+    return 0
+  fi
+
+  # Cookie hết hạn hoặc chưa có: lấy cookie mới bằng Chrome rồi thử lại.
+  printf '⚠️ Cloudflare chặn request, thử lấy cookie mới...\n' >&2
+  apkmirror_refresh_cookies "$url" || return 1
   apkmirror_curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
     "${ref_opts[@]}" "$url"
 }
@@ -354,6 +500,10 @@ download_apk() { # version -> in ra path
 
   log "🌐 LIST: $list_url"
 
+  # Lấy cookie Cloudflare trước để request đầu tiên không bị 403.
+  # Không có Chrome/Node thì bỏ qua và dựa vào header trình duyệt như cũ.
+  apkmirror_refresh_cookies "$list_url" || true
+
   # Giữ HTML trong biến và pipe vào parser, không ghi file tạm.
   rel_html="$(fetch_html "$list_url")" || die "Không tải được trang APKMirror: $list_url"
 
@@ -381,10 +531,15 @@ download_apk() { # version -> in ra path
   rm -f "$temp_path"
 
   log "⬇️ Downloading ($VARIANT_KIND)..."
-  if ! apkmirror_curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+  if ! apkmirror_curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
     -e "$dl_page" -o "$temp_path" "$(apkmirror_url "$dl_link")"; then
-    rm -f "$temp_path"
-    die "Download APK/BUNDLE thất bại"
+    printf '⚠️ Tải file bị chặn, thử lại với cookie mới...\n' >&2
+    apkmirror_refresh_cookies "$dl_page" || true
+    if ! apkmirror_curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+      -e "$dl_page" -o "$temp_path" "$(apkmirror_url "$dl_link")"; then
+      rm -f "$temp_path"
+      die "Download APK/BUNDLE thất bại"
+    fi
   fi
 
   kind="$(detect_archive_kind "$temp_path")"
