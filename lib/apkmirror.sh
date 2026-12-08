@@ -135,10 +135,8 @@ prune_apk_cache() { # keepPath
 }
 
 # Gọi curl với header giống trình duyệt để tránh Cloudflare chặn (403).
-# APKMirror chỉ trả HTML khi request có HTTP/2 + đầy đủ client hints.
 apkmirror_curl() {
   local -a opts=(
-    "${CURL_HTTP2_OPTS[@]}"
     --compressed
     -A "$UA"
     -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'
@@ -152,6 +150,7 @@ apkmirror_curl() {
     -H 'sec-fetch-user: ?1'
     -H 'upgrade-insecure-requests: 1'
   )
+  [ -n "$CURL_HTTP2_OPT" ] && opts=("$CURL_HTTP2_OPT" "${opts[@]}")
   curl "${opts[@]}" "$@"
 }
 
