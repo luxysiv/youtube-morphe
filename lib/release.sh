@@ -101,7 +101,7 @@ upload_apk_release() { # version apkPath patchesTag patchesBody
   upload_with_replace "$apk_path"
 
   log "📦 Fetch MicroG..."
-  download_latest_asset "MorpheApp" "MicroG-RE" "apk"
+  download_latest_asset "MorpheApp" "morphe-microg" "apk"
   microg="$GH_ASSET_PATH"
 
   upload_with_replace "$microg"
