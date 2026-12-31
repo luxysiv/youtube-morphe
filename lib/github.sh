@@ -9,7 +9,7 @@ fi
 
 # GET GitHub API -> file, in ra HTTP status code.
 gh_get() { # url outfile
-  curl -sS --retry 5 --retry-delay 2 --retry-all-errors \
+  curl -sS -L --retry 5 --retry-delay 2 --retry-all-errors \
     -o "$2" -w '%{http_code}' "${GH_HEADERS[@]}" "$1"
 }
 
@@ -110,6 +110,12 @@ select_asset_name() { # jsonfile kind
       ;;
     apk)
       json_asset_names <"$file" | grep '\.apk$' | head -n 1 || true
+      ;;
+    microg)
+      # Morphe microG publishes multiple ABI/icon variants. Prefer the universal
+      # APK (microg-<ver>.apk) and avoid arch/noicon-specific builds.
+      json_asset_names <"$file" | grep '\.apk$' | grep -iv 'arm64\|armeabi\|x86\|noicon' | head -n 1 || \
+        json_asset_names <"$file" | grep '\.apk$' | head -n 1 || true
       ;;
     apkeditor)
       json_asset_names <"$file" | grep -i '^APKEditor.*\.jar$' | grep -iv 'sources' | head -n 1 || true
